@@ -1,10 +1,9 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import Link from 'next/link'
 
-type Log = { id: number; type: string; status: string; msg: string }
-type Account = { id: string; owner: string; balance: number }
+type Log = { type: string; status: string; msg: string }
 
 const QUIZ = [
   {
@@ -21,18 +20,27 @@ const QUIZ = [
   },
   {
     q: 'Une donnée stockée UNIQUEMENT en RAM (mémoire vive) est-elle durable ?',
-    opts: ['Oui, si elle est commitée', 'Non, la RAM est volatile — les données disparaissent au crash/redémarrage', 'Cela dépend du type de RAM', 'Oui si le serveur est stable'],
+    opts: ['Oui, si elle est committée', 'Non, la RAM est volatile — les données disparaissent au crash/redémarrage', 'Cela dépend du type de RAM', 'Oui si le serveur est stable'],
     correct: 1,
     explain: 'La RAM est volatile : son contenu est effacé à chaque coupure de courant ou redémarrage. Pour la durabilité, les données doivent être persistées sur un support non-volatile (disque dur, SSD) via fsync().',
   },
 ]
 
+const statusColor = (s: string) => {
+  if (s === 'sql') return 'log-sql'
+  if (s === 'success') return 'log-success'
+  if (s === 'error') return 'log-error'
+  if (s === 'warning') return 'log-warning'
+  if (s === 'rollback') return 'log-rollback'
+  return 'log-info'
+}
+
 export default function DurabilityPage() {
-  const [accounts, setAccounts] = useState<Account[]>([])
+  const [balance, setBalance] = useState(50000)
+  const [memoryBalance, setMemoryBalance] = useState<number | null>(null)
   const [logs, setLogs] = useState<Log[]>([])
   const [storageType, setStorageType] = useState<'memory' | 'disk'>('memory')
   const [committed, setCommitted] = useState(false)
-  const [crashed, setCrashed] = useState(false)
   const [lost, setLost] = useState(false)
   const [recovered, setRecovered] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -41,52 +49,30 @@ export default function DurabilityPage() {
   const [quizAnswered, setQuizAnswered] = useState<number | null>(null)
   const [quizScore, setQuizScore] = useState(0)
   const [completedGame, setCompletedGame] = useState(false)
-  const [bothTested, setBothTested] = useState(false)
   const [memTested, setMemTested] = useState(false)
   const [diskTested, setDiskTested] = useState(false)
   const logRef = useRef<HTMLDivElement>(null)
-
-  const load = useCallback(async () => {
-    const r = await fetch('/api/durability')
-    const d = await r.json()
-    setAccounts(d.accounts ?? [])
-    setLogs((d.logs ?? []).reverse())
-  }, [])
-
-  useEffect(() => { load() }, [load])
-  useEffect(() => { if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight }, [logs])
 
   const callApi = async (action: string) => {
     setLoading(true)
     const r = await fetch('/api/durability', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, storageType, amount: 25000 }),
+      body: JSON.stringify({ action, storageType, balance, memoryBalance, amount: 25000 }),
     })
     const d = await r.json()
-    setAccounts(d.accounts ?? accounts)
-    setLogs((d.logs ?? []).reverse())
+    if (action === 'reset') {
+      setBalance(50000); setMemoryBalance(null); setLogs([])
+      setCommitted(false); setLost(false); setRecovered(false)
+    } else {
+      if (d.balance !== undefined) setBalance(d.balance)
+      if ('memoryBalance' in d) setMemoryBalance(d.memoryBalance)
+      setLogs(prev => [...prev, ...d.logs])
+      if (d.committed) setCommitted(true)
+      if (d.lost) { setLost(true); setMemTested(true) }
+      if (d.recovered) { setRecovered(true); setDiskTested(true) }
+    }
     setLoading(false)
-    return d
-  }
-
-  const deposit = async () => {
-    const d = await callApi('deposit')
-    if (d.committed) setCommitted(true)
-    setCrashed(false); setLost(false); setRecovered(false)
-  }
-
-  const crash = async () => {
-    const d = await callApi('crash')
-    setCrashed(true)
-    if (d.lost) { setLost(true); setCommitted(false); if (storageType === 'memory') setMemTested(true) }
-    if (d.recovered) { setRecovered(true); if (storageType === 'disk') setDiskTested(true) }
-    if (memTested || diskTested) setBothTested(memTested && diskTested || (storageType === 'memory' ? diskTested : memTested))
-  }
-
-  const reset = async () => {
-    await callApi('reset')
-    setCommitted(false); setCrashed(false); setLost(false); setRecovered(false)
   }
 
   const handleQuiz = (idx: number) => {
@@ -95,23 +81,20 @@ export default function DurabilityPage() {
     if (idx === QUIZ[quizIdx].correct) setQuizScore(s => s + 1)
   }
 
-  const nextQuiz = async () => {
+  const nextQuiz = () => {
     if (quizIdx < QUIZ.length - 1) { setQuizIdx(q => q + 1); setQuizAnswered(null) }
     else {
-      await fetch('/api/durability', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'complete' }) })
+      if (typeof window !== 'undefined') {
+        const p = JSON.parse(localStorage.getItem('acid-progress') || '{}')
+        localStorage.setItem('acid-progress', JSON.stringify({ ...p, durability: true }))
+      }
       setCompletedGame(true)
     }
   }
 
-  const vault = accounts.find(a => a.owner === 'Vault')
-  const statusColor = (s: string) => {
-    if (s === 'sql') return 'log-sql'
-    if (s === 'success') return 'log-success'
-    if (s === 'error') return 'log-error'
-    if (s === 'warning') return 'log-warning'
-    if (s === 'rollback') return 'log-rollback'
-    return 'log-info'
-  }
+  const displayBalance = storageType === 'memory' && memoryBalance !== null && committed && !lost
+    ? memoryBalance
+    : balance
 
   if (completedGame) {
     return (
@@ -122,14 +105,13 @@ export default function DurabilityPage() {
           <div className="text-gray-400 mb-6">Score final : {quizScore}/{QUIZ.length}</div>
           <div className="grid grid-cols-2 gap-3 mb-8 text-sm">
             {[
-              { l: 'A', name: 'Atomicity', color: 'neon-green', desc: 'Tout ou Rien' },
-              { l: 'C', name: 'Consistency', color: 'neon-blue', desc: 'Règles Maintenues' },
-              { l: 'I', name: 'Isolation', color: 'neon-yellow', desc: 'Sans Interférence' },
-              { l: 'D', name: 'Durability', color: 'neon-purple', desc: 'Persist Forever' },
+              { l: 'A', name: 'Atomicity', color: 'green', desc: 'Tout ou Rien' },
+              { l: 'C', name: 'Consistency', color: 'blue', desc: 'Règles Maintenues' },
+              { l: 'I', name: 'Isolation', color: 'yellow', desc: 'Sans Interférence' },
+              { l: 'D', name: 'Durability', color: 'purple', desc: 'Persist Forever' },
             ].map(p => (
-              <div key={p.l} className={`panel-${p.color === 'neon-green' ? 'green' : p.color === 'neon-blue' ? 'blue' : p.color === 'neon-yellow' ? 'yellow' : 'purple'} rounded-lg p-3`}
-                style={{ background: 'var(--bg-card)' }}>
-                <div className={`text-2xl font-black text-${p.color}`}>{p.l}</div>
+              <div key={p.l} className={`panel-${p.color} rounded-lg p-3`} style={{ background: 'var(--bg-card)' }}>
+                <div className={`text-2xl font-black text-neon-${p.color}`}>{p.l}</div>
                 <div className="text-white text-xs font-bold">{p.name}</div>
                 <div className="text-gray-500 text-xs">{p.desc}</div>
                 <div className="text-neon-green text-xs mt-1">✓ Maîtrisé</div>
@@ -146,7 +128,7 @@ export default function DurabilityPage() {
     return (
       <div className="min-h-screen" style={{ background: 'var(--bg-dark)' }}>
         <div className="border-b border-gray-800 px-6 py-4 flex items-center gap-4">
-          <Link href="/" className="text-gray-600 hover:text-gray-400 text-sm">← Lobby</Link>
+          <Link href="/" className="text-gray-600 text-sm">← Lobby</Link>
           <span className="text-neon-purple font-black text-3xl">D</span>
           <div className="text-white font-bold">DURABILITY — Quiz Final</div>
         </div>
@@ -186,7 +168,7 @@ export default function DurabilityPage() {
   return (
     <div className="min-h-screen" style={{ background: 'var(--bg-dark)' }}>
       <div className="border-b border-gray-800 px-6 py-4 flex items-center gap-4">
-        <Link href="/" className="text-gray-600 hover:text-gray-400 text-sm">← Lobby</Link>
+        <Link href="/" className="text-gray-600 text-sm">← Lobby</Link>
         <span className="text-neon-purple font-black text-3xl">D</span>
         <div>
           <div className="text-xs tracking-widest text-neon-purple">NIVEAU 4</div>
@@ -196,136 +178,95 @@ export default function DurabilityPage() {
 
       <div className="max-w-6xl mx-auto px-4 py-8">
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Left: Controls */}
           <div className="space-y-4">
-            {/* Storage type selector */}
             <div className="panel-dim rounded-xl p-4" style={{ background: 'var(--bg-card)' }}>
               <div className="text-xs tracking-widest text-gray-600 mb-3">TYPE DE STOCKAGE</div>
               <div className="grid grid-cols-2 gap-3">
-                <button
-                  onClick={() => { setStorageType('memory'); reset() }}
-                  className={`py-3 rounded-lg border text-sm transition-all ${storageType === 'memory' ? 'panel-red text-neon-red' : 'panel-dim text-gray-500 hover:text-gray-300'}`}
-                  style={{ background: storageType === 'memory' ? 'rgba(255,51,85,0.08)' : 'var(--bg-terminal)' }}>
-                  <div className="text-2xl mb-1">💾</div>
-                  <div className="font-bold text-xs">RAM (volatile)</div>
-                  <div className="text-xs opacity-70">perdu au crash</div>
-                </button>
-                <button
-                  onClick={() => { setStorageType('disk'); reset() }}
-                  className={`py-3 rounded-lg border text-sm transition-all ${storageType === 'disk' ? 'panel-green text-neon-green' : 'panel-dim text-gray-500 hover:text-gray-300'}`}
-                  style={{ background: storageType === 'disk' ? 'rgba(0,255,136,0.08)' : 'var(--bg-terminal)' }}>
-                  <div className="text-2xl mb-1">📀</div>
-                  <div className="font-bold text-xs">SQLite + WAL</div>
-                  <div className="text-xs opacity-70">durable sur disque</div>
-                </button>
-              </div>
-            </div>
-
-            {/* Vault */}
-            <div className={`vault ${crashed ? (lost ? 'panel-red' : recovered ? 'panel-green' : 'panel-dim') : committed ? (storageType === 'disk' ? 'panel-green' : 'panel-yellow') : 'panel-purple'}`}
-              style={{ background: 'var(--bg-card)' }}>
-              <div className="text-4xl mb-2">
-                {crashed ? (lost ? '💀' : recovered ? '✅' : '💥') : committed ? '🔐' : '🏦'}
-              </div>
-              <div className="text-xs text-gray-500 mb-1 tracking-wider">BYTEBANK VAULT</div>
-              <div className={`text-4xl font-black mb-2 ${lost ? 'text-neon-red' : recovered ? 'text-neon-green' : committed ? 'text-neon-green' : 'text-white'}`}>
-                ${(vault?.balance ?? 50000).toLocaleString()}
-              </div>
-              <div className="text-xs">
-                {!committed && !crashed && <span className="text-gray-500">Solde initial</span>}
-                {committed && !crashed && <span className={storageType === 'disk' ? 'text-neon-green' : 'text-neon-yellow'}>✓ +$25,000 {storageType === 'disk' ? 'committé sur disque' : 'en mémoire seulement'}</span>}
-                {crashed && lost && <span className="text-neon-red">❌ DONNÉES PERDUES — RAM effacée !</span>}
-                {crashed && recovered && <span className="text-neon-green">✅ RÉCUPÉRÉ depuis le WAL !</span>}
-              </div>
-            </div>
-
-            {/* Action buttons */}
-            <div className="space-y-2">
-              <button className="btn-purple w-full py-3 text-xs tracking-widest" disabled={loading || committed} onClick={deposit}>
-                💰 DÉPOSER $25,000 {storageType === 'memory' ? '(EN RAM)' : '(SUR DISQUE)'}
-              </button>
-              <button className="btn-red w-full py-3 text-xs tracking-widest" disabled={loading || !committed || crashed} onClick={crash}>
-                💥 SIMULER UN CRASH SERVEUR
-              </button>
-              <button className="btn-dim w-full py-2 text-xs" onClick={reset} disabled={loading}>
-                🔄 RÉINITIALISER
-              </button>
-            </div>
-
-            {/* WAL explanation */}
-            <div className="panel-dim rounded-xl p-4 text-xs text-gray-600" style={{ background: 'var(--bg-terminal)' }}>
-              <div className="text-gray-500 font-bold mb-2">Comment fonctionne le WAL ?</div>
-              <div className="space-y-1">
-                <div><span className="text-neon-cyan">1.</span> Transaction exécutée</div>
-                <div><span className="text-neon-cyan">2.</span> Changements écrits dans le WAL (disque)</div>
-                <div><span className="text-neon-cyan">3.</span> fsync() — garantit l&apos;écriture physique</div>
-                <div><span className="text-neon-cyan">4.</span> COMMIT retourné au client</div>
-                <div><span className="text-neon-cyan">5.</span> Si crash → le WAL est rejoué au redémarrage</div>
-              </div>
-            </div>
-
-            {(memTested || diskTested) && (
-              <div className="text-center">
-                {!bothTested && !memTested && <div className="text-xs text-gray-600">Testez aussi le mode RAM pour comparer</div>}
-                {!bothTested && !diskTested && <div className="text-xs text-gray-600">Testez aussi le mode Disque pour comparer</div>}
-                {(bothTested || (memTested && diskTested) || (memTested || diskTested)) && (
-                  <button className="btn-purple w-full py-3 tracking-widest text-xs mt-2" onClick={() => setQuizPhase(true)}>
-                    → QUIZ FINAL ▶
+                {(['memory', 'disk'] as const).map(type => (
+                  <button key={type} onClick={() => { setStorageType(type); callApi('reset') }}
+                    className={`py-3 rounded-lg border text-sm transition-all ${storageType === type ? (type === 'memory' ? 'panel-red text-neon-red' : 'panel-green text-neon-green') : 'panel-dim text-gray-500 hover:text-gray-300'}`}
+                    style={{ background: storageType === type ? (type === 'memory' ? 'rgba(255,51,85,0.08)' : 'rgba(0,255,136,0.08)') : 'var(--bg-terminal)' }}>
+                    <div className="text-2xl mb-1">{type === 'memory' ? '💾' : '📀'}</div>
+                    <div className="font-bold text-xs">{type === 'memory' ? 'RAM (volatile)' : 'SQLite + WAL'}</div>
+                    <div className="text-xs opacity-70">{type === 'memory' ? 'perdu au crash' : 'durable sur disque'}</div>
                   </button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Right: Terminal log */}
-          <div>
-            <div className="text-xs tracking-widest text-gray-600 mb-3">JOURNAL SYSTÈME</div>
-            <div className="terminal" style={{ height: '520px' }} ref={logRef}>
-              <div className="terminal-header">
-                <div className="terminal-dot bg-neon-red" />
-                <div className="terminal-dot bg-neon-yellow" />
-                <div className="terminal-dot bg-neon-green" />
-                <span className="text-gray-600 text-xs ml-2">bytebank@mainframe ~ durability_log</span>
-              </div>
-              <div className="p-2">
-                {logs.length === 0 && (
-                  <div className="p-2">
-                    <div className="log-entry log-pending text-gray-600">Système prêt. <span className="animate-blink">█</span></div>
-                    <div className="log-entry text-gray-700 mt-4">
-                      Testez la différence entre :<br />
-                      1. Stockage RAM → 💥 crash → données perdues<br />
-                      2. SQLite WAL → 💥 crash → données récupérées<br />
-                    </div>
-                  </div>
-                )}
-                {logs.map(l => (
-                  <div key={l.id} className={`log-entry ${statusColor(l.status)}`}>{l.msg}</div>
                 ))}
               </div>
             </div>
 
-            {/* Comparison table */}
-            <div className="mt-4 panel-dim rounded-xl overflow-hidden" style={{ background: 'var(--bg-card)' }}>
-              <div className="text-xs tracking-widest text-gray-600 px-4 py-2 border-b border-gray-800">
-                COMPARAISON APRÈS CRASH
+            <div className={`vault ${lost ? 'panel-red' : recovered ? 'panel-green' : committed ? (storageType === 'disk' ? 'panel-green' : 'panel-yellow') : 'panel-purple'}`}
+              style={{ background: 'var(--bg-card)' }}>
+              <div className="text-4xl mb-2">{lost ? '💀' : recovered ? '✅' : committed ? '🔐' : '🏦'}</div>
+              <div className="text-xs text-gray-500 mb-1 tracking-wider">BYTEBANK VAULT</div>
+              <div className={`text-4xl font-black mb-2 ${lost ? 'text-neon-red' : recovered ? 'text-neon-green' : committed ? 'text-neon-green' : 'text-white'}`}>
+                ${displayBalance.toLocaleString()}
               </div>
-              <div className="grid grid-cols-2 gap-0">
+              <div className="text-xs">
+                {!committed && !lost && !recovered && <span className="text-gray-500">Solde initial</span>}
+                {committed && !lost && !recovered && <span className={storageType === 'disk' ? 'text-neon-green' : 'text-neon-yellow'}>+$25,000 {storageType === 'disk' ? 'committé sur disque' : 'en mémoire seulement'}</span>}
+                {lost && <span className="text-neon-red">❌ DONNÉES PERDUES — RAM effacée !</span>}
+                {recovered && <span className="text-neon-green">✅ RÉCUPÉRÉ depuis le WAL !</span>}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <button className="btn-purple w-full py-3 text-xs tracking-widest" disabled={loading || committed} onClick={() => callApi('deposit')}>
+                💰 DÉPOSER $25,000 {storageType === 'memory' ? '(EN RAM)' : '(SUR DISQUE)'}
+              </button>
+              <button className="btn-red w-full py-3 text-xs tracking-widest" disabled={loading || !committed || lost || recovered} onClick={() => callApi('crash')}>
+                💥 SIMULER UN CRASH SERVEUR
+              </button>
+              <button className="btn-dim w-full py-2 text-xs" onClick={() => callApi('reset')} disabled={loading}>
+                🔄 RÉINITIALISER
+              </button>
+            </div>
+
+            <div className="panel-dim rounded-xl p-4 text-xs text-gray-600" style={{ background: 'var(--bg-terminal)' }}>
+              <div className="text-gray-500 font-bold mb-2">Comment fonctionne le WAL ?</div>
+              {['Transaction exécutée', 'Changements écrits dans le WAL (disque)', 'fsync() — garantit l\'écriture physique', 'COMMIT retourné au client', 'Si crash → WAL rejoué au redémarrage'].map((s, i) => (
+                <div key={i}><span className="text-neon-cyan">{i + 1}.</span> {s}</div>
+              ))}
+            </div>
+
+            {(memTested || diskTested) && (
+              <button className="btn-purple w-full py-3 tracking-widest text-xs" onClick={() => setQuizPhase(true)}>
+                → QUIZ FINAL ▶
+              </button>
+            )}
+          </div>
+
+          <div>
+            <div className="text-xs tracking-widest text-gray-600 mb-3">JOURNAL SYSTÈME</div>
+            <div className="terminal" style={{ height: '380px' }} ref={logRef}>
+              <div className="terminal-header">
+                <div className="terminal-dot bg-neon-red" /><div className="terminal-dot bg-neon-yellow" /><div className="terminal-dot bg-neon-green" />
+                <span className="text-gray-600 text-xs ml-2">bytebank@mainframe ~ durability_log</span>
+              </div>
+              <div className="p-2">
+                {logs.length === 0 && (
+                  <div className="p-2 text-gray-700 text-xs">
+                    Testez la différence :<br /><br />
+                    1. RAM → 💥 crash → données perdues<br />
+                    2. SQLite WAL → 💥 crash → données récupérées
+                  </div>
+                )}
+                {logs.map((l, i) => <div key={i} className={`log-entry ${statusColor(l.status)}`}>{l.msg}</div>)}
+              </div>
+            </div>
+
+            <div className="mt-4 panel-dim rounded-xl overflow-hidden" style={{ background: 'var(--bg-card)' }}>
+              <div className="text-xs tracking-widest text-gray-600 px-4 py-2 border-b border-gray-800">COMPARAISON APRÈS CRASH</div>
+              <div className="grid grid-cols-2">
                 <div className="p-3 border-r border-gray-800">
                   <div className="text-neon-red text-xs font-bold mb-2">💾 RAM (Non-durable)</div>
                   <div className="text-xs text-gray-600 space-y-1">
-                    <div>• Rapide ✓</div>
-                    <div>• Crash → tout perdu ✗</div>
-                    <div>• Redémarrage → données effacées ✗</div>
-                    <div>• Non-durable ✗</div>
+                    <div>• Rapide ✓</div><div>• Crash → tout perdu ✗</div><div>• Non-durable ✗</div>
                   </div>
                 </div>
                 <div className="p-3">
                   <div className="text-neon-green text-xs font-bold mb-2">📀 SQLite WAL (Durable)</div>
                   <div className="text-xs text-gray-600 space-y-1">
-                    <div>• Légèrement plus lent</div>
-                    <div>• Crash → WAL replay ✓</div>
-                    <div>• Redémarrage → données OK ✓</div>
-                    <div>• DURABLE ✓</div>
+                    <div>• Légèrement plus lent</div><div>• Crash → WAL replay ✓</div><div>• DURABLE ✓</div>
                   </div>
                 </div>
               </div>

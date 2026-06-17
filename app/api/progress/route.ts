@@ -1,10 +1,7 @@
 import { NextResponse } from 'next/server'
-import { getAllProgress } from '@/lib/db'
 
+// Progress is tracked client-side via localStorage.
+// This endpoint exists only as a fallback for SSR.
 export async function GET() {
-  try {
-    return NextResponse.json(getAllProgress())
-  } catch {
-    return NextResponse.json({ atomicity: false, consistency: false, isolation: false, durability: false })
-  }
+  return NextResponse.json({ atomicity: false, consistency: false, isolation: false, durability: false })
 }

@@ -61,7 +61,10 @@ export default function Home() {
   const [glitch, setGlitch] = useState(false)
 
   useEffect(() => {
-    fetch('/api/progress').then(r => r.json()).then(setProgress).catch(() => {})
+    try {
+      const stored = JSON.parse(localStorage.getItem('acid-progress') || '{}')
+      setProgress(p => ({ ...p, ...stored }))
+    } catch { /* ignore */ }
     const id = setInterval(() => {
       setGlitch(true)
       setTimeout(() => setGlitch(false), 300)
